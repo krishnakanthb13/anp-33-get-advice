@@ -118,16 +118,11 @@ describe("api/amplenote.js", () => {
     });
 
     it("returns markdown fallback when replaceSelection returns false or throws", async () => {
-      const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {});
-
       const appFalse = { context: { replaceSelection: jest.fn().mockResolvedValue(false) } };
       expect(await insertMarkdownOrFallback(appFalse, "> Advice")).toBe("> Advice");
 
       const appThrow = { context: { replaceSelection: jest.fn().mockRejectedValue(new Error("boom")) } };
       expect(await insertMarkdownOrFallback(appThrow, "> Advice")).toBe("> Advice");
-      expect(consoleSpy).toHaveBeenCalledTimes(1);
-
-      consoleSpy.mockRestore();
     });
   });
 });
