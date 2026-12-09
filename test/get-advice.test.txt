@@ -4,18 +4,34 @@ Test Report — Get Advice (anp-33-get-advice)
 Metric              | Result
 --------------------+-------------------------------
 Total test suites   | 5 passed (5 total)
-Total tests         | 54
-Passed              | 54
+Total tests         | 78
+Passed              | 78
 Failed              | 0
 Skipped             | 0
-Execution Time      | 5.035 s
+Execution Time      | 2.857 s
 Confidence Score    | 9/10
 Regression Coverage | Yes
 
 Suite Breakdown
 ---------------
-1. test/utils.test.js      — 18 passed (constants, security, datetime, markdown)
-2. test/amplenote.test.js  —  9 passed (app.* wrappers, UUID validation, fallback)
-3. test/adviceSlip.test.js —  7 passed (random/search, notFound, timeout, HTTPS guard)
-4. test/gemini.test.js     — 12 passed (headers, retry/fallback, structured JSON, errors)
-5. test/plugin.test.js     —  8 passed (AdviceSlip, AI Advice, AI Advice Note end-to-end)
+1. test/utils.test.js      — 25 passed (constants, security incl. escapeMarkdownInline/decodeHtmlEntities, datetime, markdown)
+2. test/amplenote.test.js  — 13 passed (app.* wrappers, deleteNote/setStatus, UUID validation, navigate false, fallback)
+3. test/adviceSlip.test.js —  9 passed (random/search, notFound, entity decode, timeout, HTTPS guard, CORS message)
+4. test/gemini.test.js     — 18 passed (headers, retry-vs-fallback, 404/empty/timeout, parse retries, embedded JSON)
+5. test/plugin.test.js     — 13 passed (AdviceSlip, AI Advice, AI Advice Note end-to-end, cleanup, progress)
+
+Coverage Added
+--------------
+- Fallback on 404 / empty / MAX_TOKENS / timeout; terminal auth.
+- Malformed structured JSON retried; JSON embedded in prose extracted.
+- Markdown/HTML neutralization for untrusted advice.
+- HTML entity decoding for Advice Slip.
+- Robust options parsing (string checkbox, unexpected prompt shape).
+- Orphan-note cleanup and navigate(false) reporting.
+- Non-blocking setStatus progress.
+- Sentence splitting preserves E.g. and 3.5.
+
+Notes
+-----
+- ESLint: 0 errors / 0 warnings (source + tests).
+- Bundle regenerated via `node esbuild.js 33` and verified to include the fixes.

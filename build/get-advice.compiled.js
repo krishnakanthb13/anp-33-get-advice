@@ -10,6 +10,39 @@ function sanitizeInline(value, maxLength = 500) {
   const truncated = Array.from(cleaned).slice(0, Math.max(0, maxLength - 1)).join("");
   return `${truncated.trimEnd()}\u2026`;
 }
+var MARKDOWN_SPECIAL_CHARS = /([\\`*_[\]()#!|~])/g;
+function escapeMarkdownInline(value) {
+  if (typeof value !== "string") return "";
+  const normalized = value.replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  return normalized.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\\/g, "\\\\").replace(MARKDOWN_SPECIAL_CHARS, "\\$1");
+}
+var NAMED_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " "
+};
+function fromCodePointSafe(code) {
+  if (!Number.isFinite(code) || code < 0 || code > 1114111) return "";
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return "";
+  }
+}
+function decodeHtmlEntities(value) {
+  if (typeof value !== "string") return "";
+  return value.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g, (match, entity) => {
+    const lower = entity.toLowerCase();
+    if (lower.startsWith("#x")) return fromCodePointSafe(parseInt(lower.slice(2), 16));
+    if (lower.startsWith("#")) return fromCodePointSafe(parseInt(lower.slice(1), 10));
+    if (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, lower)) return NAMED_ENTITIES[lower];
+    return match;
+  });
+}
 function trimText(value) {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -84,6 +117,7 @@ function buildModelOptions() {
 var GEMINI_FLASH_LITE_CHAIN = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"];
 var GEMINI_RETRY_ATTEMPTS = 2;
 var GEMINI_RETRY_DELAY_MS = 800;
+var GEMINI_TOTAL_BUDGET_MS = 9e4;
 var GEMINI_TEMPERATURE = 0.9;
 var GEMINI_MAX_OUTPUT_TOKENS = 2048;
 var GEMINI_INLINE_MAX_OUTPUT_TOKENS = 512;
@@ -208,6 +242,14 @@ async function requireApiKey(app) {
 async function alert(app, message, options = {}) {
   return app.alert(message, options);
 }
+function setStatus(app, message) {
+  const setStatusFn = app?.context?.setStatus;
+  if (typeof setStatusFn !== "function") return;
+  try {
+    setStatusFn.call(app.context, message);
+  } catch {
+  }
+}
 async function prompt(app, message, options) {
   return app.prompt(message, options);
 }
@@ -219,6 +261,12 @@ async function insertNoteContent(app, uuid, content) {
     throw new Error("Cannot insert content: missing target note UUID.");
   }
   return app.insertNoteContent({ uuid }, content, { atEnd: true });
+}
+async function deleteNote(app, uuid) {
+  if (typeof uuid !== "string" || !uuid.trim()) {
+    throw new Error("Cannot delete note: missing target note UUID.");
+  }
+  return app.deleteNote({ uuid });
 }
 async function insertMarkdownOrFallback(app, markdown) {
   const replaceSelection = app?.context?.replaceSelection;
@@ -236,24 +284,52 @@ async function openNote(app, uuid) {
   if (typeof uuid !== "string" || !uuid.trim()) {
     throw new Error("Cannot open note: missing target note UUID.");
   }
-  await app.navigate(`https://www.amplenote.com/notes/${uuid}`);
+  const opened = await app.navigate(`https://www.amplenote.com/notes/${encodeURIComponent(uuid)}`);
+  if (opened === false) {
+    throw new Error("The note was saved but could not be opened automatically. Open it from the notes list.");
+  }
 }
 
 // anp-33-get-advice/lib/api/gemini.js
-var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([0, 429, 500, 502, 503, 504]);
+var RETRY_SAME_STATUSES = /* @__PURE__ */ new Set([0, 429, 500, 502, 503]);
+var NEXT_MODEL_KINDS = /* @__PURE__ */ new Set([
+  "network",
+  "rate-limit",
+  "transient",
+  "timeout",
+  "model-not-found",
+  "bad-request",
+  "empty",
+  "parse"
+]);
+function kindForStatus(status) {
+  if (status === 401 || status === 403) return "auth";
+  if (status === 404) return "model-not-found";
+  if (status === 400) return "bad-request";
+  if (status === 429) return "rate-limit";
+  if (status === 504) return "timeout";
+  if (status === 0) return "network";
+  if (status >= 500) return "transient";
+  return "unknown";
+}
 var GeminiError = class extends Error {
   /**
    * @param {string} message - User-facing message.
    * @param {number} status - HTTP status code (0 for network/timeout failures).
+   * @param {string} [kind] - Failure kind; derived from `status` when omitted.
    */
-  constructor(message, status) {
+  constructor(message, status, kind = kindForStatus(status)) {
     super(message);
     this.name = "GeminiError";
     this.status = status;
+    this.kind = kind;
   }
 };
 function isRetryable(err) {
-  return err instanceof GeminiError && RETRYABLE_STATUSES.has(err.status);
+  return err instanceof GeminiError && RETRY_SAME_STATUSES.has(err.status);
+}
+function shouldTryNextModel(err) {
+  return err instanceof GeminiError && NEXT_MODEL_KINDS.has(err.kind);
 }
 function extractText(data) {
   const parts = data?.candidates?.[0]?.content?.parts || [];
@@ -263,8 +339,11 @@ function extractText(data) {
 function describeError(status, data) {
   const apiMessage = sanitizeInline(data?.error?.message, ERROR_MESSAGE_MAX_LENGTH);
   const blocked = sanitizeInline(data?.promptFeedback?.blockReason, ERROR_MESSAGE_MAX_LENGTH);
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     return 'Gemini rejected the API key. Check the "Gemini API Key" setting in the plugin note.';
+  }
+  if (status === 403) {
+    return `Gemini rejected the request (403). Check the "Gemini API Key" setting and that the key's project has access to this model.`;
   }
   if (status === 429) {
     return "Gemini rate limit reached. Wait a moment or switch to a model with a higher free-tier limit.";
@@ -289,12 +368,16 @@ function timeoutError(timeoutMs) {
 function describeEmptyResponse(data) {
   const reason = sanitizeInline(data?.candidates?.[0]?.finishReason, ERROR_MESSAGE_MAX_LENGTH);
   if (reason === "MAX_TOKENS") {
-    return "Gemini hit the output token limit before finishing. Try again or pick a model with a larger budget.";
+    return "Gemini hit the output token limit before finishing. Try a model with a larger budget.";
   }
   if (reason === "SAFETY" || reason === "RECITATION") {
     return `Gemini blocked this response (${reason}). Try a different topic.`;
   }
   return "Gemini returned an empty response. Try a different topic or model.";
+}
+function emptyResponseKind(data) {
+  const reason = sanitizeInline(data?.candidates?.[0]?.finishReason, ERROR_MESSAGE_MAX_LENGTH);
+  return reason === "SAFETY" || reason === "RECITATION" ? "safety" : "empty";
 }
 async function generateContent({
   apiKey,
@@ -335,7 +418,11 @@ async function generateContent({
     } catch (err) {
       if (err?.name === "AbortError") throw timeoutError(timeoutMs);
       const detail = sanitizeInline(err?.message, ERROR_MESSAGE_MAX_LENGTH);
-      throw new GeminiError(detail ? `Could not reach Gemini: ${detail}` : "Could not reach Gemini.", 0);
+      const looksBlocked = err instanceof TypeError || /failed to fetch|load failed|networkerror|network error/i.test(detail);
+      throw new GeminiError(
+        looksBlocked ? "Could not reach Gemini. Check your connection; if this persists, this client may be blocking the request (CORS)." : detail ? `Could not reach Gemini: ${detail}` : "Could not reach Gemini.",
+        0
+      );
     }
     assertSecureResponseUrl(response);
     let data = null;
@@ -349,11 +436,11 @@ async function generateContent({
       throw new GeminiError(describeError(response.status, data), response.status);
     }
     if (data?.promptFeedback?.blockReason) {
-      throw new GeminiError(describeError(response.status, data), response.status);
+      throw new GeminiError(describeError(response.status, data), response.status, "safety");
     }
     const text = extractText(data);
     if (!text) {
-      throw new GeminiError(describeEmptyResponse(data), response.status);
+      throw new GeminiError(describeEmptyResponse(data), response.status, emptyResponseKind(data));
     }
     return text;
   } finally {
@@ -364,30 +451,47 @@ async function generateContentWithRetry({
   models = GEMINI_FLASH_LITE_CHAIN,
   attempts = GEMINI_RETRY_ATTEMPTS,
   retryDelayMs = GEMINI_RETRY_DELAY_MS,
+  totalBudgetMs = GEMINI_TOTAL_BUDGET_MS,
+  timeoutMs = GEMINI_TIMEOUT_MS,
+  parse,
   ...params
 }) {
   if (!models.length) {
-    throw new GeminiError("No Gemini models configured.", 0);
+    throw new GeminiError("No Gemini models configured.", 0, "model-not-found");
   }
+  const deadline = Date.now() + totalBudgetMs;
   let lastError = null;
   for (const model of models) {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        lastError = lastError ?? new GeminiError("Gemini request timed out before completion.", 504, "timeout");
+        break;
+      }
       try {
-        return await generateContent({ ...params, model });
+        const raw = await generateContent({
+          ...params,
+          model,
+          timeoutMs: Math.min(timeoutMs, remaining)
+        });
+        return parse ? parse(raw) : raw;
       } catch (err) {
         lastError = err;
-        if (!isRetryable(err)) throw err;
-        const hasAnotherAttempt = attempt < attempts;
-        if (hasAnotherAttempt) {
-          await delay(retryDelayMs * attempt);
+        if (isRetryable(err) && attempt < attempts) {
+          const wait = Math.min(retryDelayMs * attempt, Math.max(0, deadline - Date.now()));
+          await delay(wait);
+          continue;
         }
+        if (shouldTryNextModel(err)) break;
+        throw err;
       }
     }
   }
   const tried = models.join(", ");
   throw new GeminiError(
-    `${lastError?.message || "Gemini request failed."} (Tried: ${tried}. All attempts were overloaded or rate limited.)`,
-    lastError?.status ?? 503
+    `${lastError?.message || "Gemini request failed."} (Tried: ${tried}.)`,
+    lastError?.status ?? 503,
+    lastError?.kind ?? "unknown"
   );
 }
 function parseJsonObject(raw) {
@@ -396,10 +500,21 @@ function parseJsonObject(raw) {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error("Gemini returned a response that was not valid JSON. Try again.");
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      try {
+        parsed = JSON.parse(text.slice(start, end + 1));
+      } catch {
+        parsed = void 0;
+      }
+    }
+  }
+  if (parsed === void 0) {
+    throw new GeminiError("Gemini returned a response that was not valid JSON. Try again.", 0, "parse");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Gemini returned an unexpected response shape. Try again.");
+    throw new GeminiError("Gemini returned an unexpected response shape. Try again.", 0, "parse");
   }
   return parsed;
 }
@@ -408,13 +523,19 @@ async function generateStructuredAdvice({
   maxOutputTokens = GEMINI_INLINE_MAX_OUTPUT_TOKENS,
   ...params
 }) {
-  const raw = await generateContentWithRetry({ ...params, responseSchema, maxOutputTokens });
-  const parsed = parseJsonObject(raw);
-  const advice = sanitizeInline(parsed.advice, ADVICE_TEXT_MAX_LENGTH);
-  if (!advice) {
-    throw new Error("Gemini returned empty advice. Try a different topic.");
-  }
-  return { advice };
+  return generateContentWithRetry({
+    ...params,
+    responseSchema,
+    maxOutputTokens,
+    parse: (raw) => {
+      const parsed = parseJsonObject(raw);
+      const advice = sanitizeInline(parsed.advice, ADVICE_TEXT_MAX_LENGTH);
+      if (!advice) {
+        throw new GeminiError("Gemini returned empty advice. Try a different topic.", 0, "empty");
+      }
+      return { advice };
+    }
+  });
 }
 var FIELD_MAX_LENGTHS = {
   advice: ADVICE_TEXT_MAX_LENGTH
@@ -427,16 +548,21 @@ function normalizeField(value, type, maxLength) {
   return sanitizeInline(value, maxLength);
 }
 async function generateStructuredFields({ responseSchema, fields, ...params }) {
-  const raw = await generateContentWithRetry({ ...params, responseSchema });
-  const parsed = parseJsonObject(raw);
-  const result = {};
-  for (const [field, type] of Object.entries(fields)) {
-    result[field] = normalizeField(parsed[field], type, FIELD_MAX_LENGTHS[field] ?? ADVICE_PROSE_MAX_LENGTH);
-  }
-  if (!result.advice) {
-    throw new Error("Gemini returned empty advice. Try a different topic.");
-  }
-  return result;
+  return generateContentWithRetry({
+    ...params,
+    responseSchema,
+    parse: (raw) => {
+      const parsed = parseJsonObject(raw);
+      const result = {};
+      for (const [field, type] of Object.entries(fields)) {
+        result[field] = normalizeField(parsed[field], type, FIELD_MAX_LENGTHS[field] ?? ADVICE_PROSE_MAX_LENGTH);
+      }
+      if (!result.advice) {
+        throw new GeminiError("Gemini returned empty advice. Try a different topic.", 0, "empty");
+      }
+      return result;
+    }
+  });
 }
 
 // anp-33-get-advice/lib/api/adviceSlip.js
@@ -453,7 +579,11 @@ async function fetchAdviceSlip(topic = "", random = Math.random) {
       if (err?.name === "AbortError") {
         throw new Error(`Advice Slip did not respond within ${Math.round(ADVICE_TIMEOUT_MS / 1e3)}s. Please try again.`);
       }
-      throw new Error(err?.message ? `Could not reach Advice Slip: ${err.message}` : "Could not reach Advice Slip.");
+      const detail = sanitizeInline(err?.message, 200);
+      const looksBlocked = err instanceof TypeError || /failed to fetch|load failed|networkerror|network error/i.test(detail);
+      throw new Error(
+        looksBlocked ? "Could not reach Advice Slip. Check your connection; if this persists, this client may be blocking the request (CORS)." : detail ? `Could not reach Advice Slip: ${detail}` : "Could not reach Advice Slip."
+      );
     }
     assertSecureResponseUrl(response);
     if (!response.ok) {
@@ -474,10 +604,10 @@ async function fetchAdviceSlip(topic = "", random = Math.random) {
       }
       const index = Math.floor(random() * data.slips.length);
       const clamped = Math.min(Math.max(index, 0), data.slips.length - 1);
-      const picked = sanitizeInline(data.slips[clamped]?.advice, ADVICE_TEXT_MAX_LENGTH);
+      const picked = sanitizeInline(decodeHtmlEntities(data.slips[clamped]?.advice), ADVICE_TEXT_MAX_LENGTH);
       return { advice: picked || FALLBACK_ADVICE };
     }
-    const advice = sanitizeInline(data?.slip?.advice, ADVICE_TEXT_MAX_LENGTH);
+    const advice = sanitizeInline(decodeHtmlEntities(data?.slip?.advice), ADVICE_TEXT_MAX_LENGTH);
     return { advice: advice || FALLBACK_ADVICE };
   } finally {
     clearTimeout(timer);
@@ -498,21 +628,35 @@ function buildNoteTitle(topic, fallback, date = /* @__PURE__ */ new Date()) {
 
 // anp-33-get-advice/lib/utils/markdown.js
 function formatAdviceMarkdown(advice) {
-  return `> \u{1F4A1} **Advice:** ${trimText(advice) || FALLBACK_ADVICE}`;
+  return `> \u{1F4A1} **Advice:** ${escapeMarkdownInline(advice) || FALLBACK_ADVICE}`;
 }
 function bullet(text, depth = 0) {
   return `${"  ".repeat(depth)}- ${text}`;
 }
 function bulletSection(label, items) {
   const lines = [bullet(`**${label}**`)];
-  for (const item of items) lines.push(bullet(item, 1));
+  for (const item of items) lines.push(bullet(escapeMarkdownInline(item), 1));
   return lines.join("\n");
 }
 function toSentences(text) {
-  return (trimText(text).match(/[^.!?]*[.!?]+|[^.!?]+$/g) || []).map((sentence) => sentence.trim()).filter(Boolean);
+  const normalized = trimText(text).replace(/\s+/g, " ");
+  if (!normalized) return [];
+  const sentences = [];
+  const boundary = /[.!?]+["')\]]*\s+/g;
+  let start = 0;
+  let match;
+  while ((match = boundary.exec(normalized)) !== null) {
+    const end = match.index + match[0].length;
+    if (/^[A-Z0-9"'“([]/.test(normalized.slice(end))) {
+      sentences.push(normalized.slice(start, end).trim());
+      start = end;
+    }
+  }
+  sentences.push(normalized.slice(start).trim());
+  return sentences.filter(Boolean);
 }
 function renderAdviceNote({ advice, context, steps, pitfalls, topic }) {
-  const heading = trimText(topic) || DEFAULT_TOPIC;
+  const heading = escapeMarkdownInline(topic) || DEFAULT_TOPIC;
   const actionSteps = (Array.isArray(steps) ? steps : [steps]).map((step) => trimText(step)).filter(Boolean);
   const contexts = toSentences(context);
   const pitfallList = toSentences(pitfalls);
@@ -521,18 +665,32 @@ function renderAdviceNote({ advice, context, steps, pitfalls, topic }) {
     bulletSection("Action Steps", actionSteps.length ? actionSteps : [NO_STEPS_FALLBACK]),
     bulletSection("Pitfalls to Avoid", pitfallList.length ? pitfallList : [NO_PROSE_FALLBACK])
   ];
-  return [`### ${heading}`, "", `> \u{1F4A1} **Advice:** ${trimText(advice)}`, "", sections.join("\n\n")].join("\n");
+  return [
+    `### ${heading}`,
+    "",
+    `> \u{1F4A1} **Advice:** ${escapeMarkdownInline(advice)}`,
+    "",
+    sections.join("\n\n")
+  ].join("\n");
 }
 function buildAdviceNoteMarkdown(body, { topic, keepSimple, model }) {
-  const subject = trimText(topic) || DEFAULT_TOPIC;
+  const subject = escapeMarkdownInline(topic) || DEFAULT_TOPIC;
   const footer = [
     "",
     `> Topic: ${subject}.`,
     `> Keep It Simple: ${keepSimple}.`,
-    `> Model: ${model}.`
+    `> Model: ${escapeMarkdownInline(model)}.`
   ].join("\n");
   return `${trimText(body)}
 ${footer}`;
+}
+
+// anp-33-get-advice/lib/features/errors.js
+async function alertError(app, summary, err) {
+  const detail = sanitizeInline(err?.message, ERROR_MESSAGE_MAX_LENGTH);
+  await alert(app, detail ? `${summary}
+
+${detail}` : summary, { preface: PLUGIN_NAME });
 }
 
 // anp-33-get-advice/lib/features/adviceSlip.js
@@ -541,12 +699,7 @@ async function runAdviceSlip(app) {
   try {
     topicInput = await prompt(app, "Enter topic (Leave blank for Random)");
   } catch (err) {
-    const detail = sanitizeInline(err?.message, ERROR_MESSAGE_MAX_LENGTH);
-    await alert(app, detail ? `Could not read topic.
-
-${detail}` : "Could not read topic.", {
-      preface: PLUGIN_NAME
-    });
+    await alertError(app, "Could not read topic.", err);
     return null;
   }
   if (topicInput === null) return null;
@@ -559,23 +712,13 @@ ${detail}` : "Could not read topic.", {
     }
     return await insertMarkdownOrFallback(app, formatAdviceMarkdown(advice));
   } catch (err) {
-    const detail = sanitizeInline(err?.message, ERROR_MESSAGE_MAX_LENGTH);
-    await alert(app, detail ? `Could not fetch advice.
-
-${detail}` : "Could not fetch advice.", {
-      preface: PLUGIN_NAME
-    });
+    await alertError(app, "Could not fetch advice.", err);
     return null;
   }
 }
 
 // anp-33-get-advice/lib/features/aiAdvice.js
-async function alertFailure(app, summary, err) {
-  const detail = sanitizeInline(err?.message, ERROR_MESSAGE_MAX_LENGTH);
-  await alert(app, detail ? `${summary}
-
-${detail}` : summary, { preface: PLUGIN_NAME });
-}
+var OPTION_INPUT_COUNT = 4;
 async function collectOptions(app) {
   const result = await prompt(app, AI_DISCLAIMER, {
     inputs: [
@@ -592,12 +735,15 @@ async function collectOptions(app) {
       }
     ]
   });
-  if (!result) return null;
+  if (result === null || result === void 0) return null;
+  if (!Array.isArray(result) || result.length < OPTION_INPUT_COUNT) {
+    throw new Error("Unexpected response from the options prompt. Please try again.");
+  }
   const [model, topic, custom, keepSimple] = result;
   return {
-    model: model || DEFAULT_GEMINI_MODEL,
+    model: typeof model === "string" && model ? model : DEFAULT_GEMINI_MODEL,
     topic: resolveTopic(topic, custom),
-    keepSimple: Boolean(keepSimple)
+    keepSimple: keepSimple === true || keepSimple === "true"
   };
 }
 async function runAiAdvice(app) {
@@ -607,16 +753,14 @@ async function runAiAdvice(app) {
   try {
     options = await collectOptions(app);
   } catch (err) {
-    await alertFailure(app, "Could not read your advice options.", err);
+    await alertError(app, "Could not read your advice options.", err);
     return;
   }
   if (!options) {
     await alert(app, "Operation has been cancelled. Tata! Bye Bye! Cya!", { preface: PLUGIN_NAME });
     return;
   }
-  await alert(app, "Operation has started. It may take a couple of seconds for it to complete!", {
-    preface: PLUGIN_NAME
-  });
+  setStatus(app, "Generating your advice note\u2026");
   let fields;
   try {
     const models = [options.model, ...GEMINI_FLASH_LITE_CHAIN.filter((m) => m !== options.model)];
@@ -628,7 +772,8 @@ async function runAiAdvice(app) {
       prompt: buildStructuredAdvicePrompt({ topic: options.topic, keepSimple: options.keepSimple })
     });
   } catch (err) {
-    await alertFailure(app, "Advice generation failed.", err);
+    setStatus(app, "");
+    await alertError(app, "Advice generation failed.", err);
     return;
   }
   const title = buildNoteTitle(options.topic, DEFAULT_TOPIC);
@@ -640,19 +785,31 @@ async function runAiAdvice(app) {
       model: options.model
     }
   );
+  setStatus(app, "Saving your advice note\u2026");
   let uuid;
   try {
     uuid = await createNote(app, title, [TAG_ADVICE_REPORTS]);
     await insertNoteContent(app, uuid, markdown);
   } catch (err) {
-    const summary = uuid ? `Could not write the advice into the new note (${uuid}).` : "Could not create the advice note.";
-    await alertFailure(app, summary, err);
+    setStatus(app, "");
+    let summary = "Could not create the advice note.";
+    if (uuid) {
+      summary = `Could not write the advice into the new note (${uuid}).`;
+      try {
+        const deleted = await deleteNote(app, uuid);
+        summary += deleted === false ? " An empty note may have been left behind." : " The empty note was removed.";
+      } catch {
+        summary += " An empty note may have been left behind.";
+      }
+    }
+    await alertError(app, summary, err);
     return;
   }
+  setStatus(app, "");
   try {
     await openNote(app, uuid);
   } catch (err) {
-    await alertFailure(app, "Advice saved, but the note could not be opened.", err);
+    await alertError(app, "Advice saved, but the note could not be opened.", err);
     return;
   }
   await alert(app, "Operation has been Completed. You can start your enlightenment with AI Advice on the mentioned topic.", {
@@ -672,12 +829,7 @@ async function runInlineAiAdvice(app) {
     });
     return await insertMarkdownOrFallback(app, formatAdviceMarkdown(advice));
   } catch (err) {
-    const detail = sanitizeInline(err?.message, ERROR_MESSAGE_MAX_LENGTH);
-    await alert(app, detail ? `Advice generation failed.
-
-${detail}` : "Advice generation failed.", {
-      preface: PLUGIN_NAME
-    });
+    await alertError(app, "Advice generation failed.", err);
     return null;
   }
 }
