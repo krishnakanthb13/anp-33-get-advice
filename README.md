@@ -4,6 +4,8 @@ Amplenote plugin with two insert-at-cursor advice actions (`AdviceSlip` and `AI 
 
 > **AdviceSlip** needs no API key. **AI Advice** and **AI Advice Note** use a Gemini API key and return structured JSON rendered deterministically by the plugin, so the layout is consistent across every model.
 >
+> 🚀 **1-Click Install**: [Amplenote Plugin Directory](https://www.amplenote.com/plugins/cRQZw9DNsLaB2FK5axBZaGUP) · 🎥 **Video Walkthrough**: [Watch on YouTube](https://youtu.be/GxN3LphzPfQ)
+>
 > Gemini calls retry transient failures and fall back through the Flash Lite chain on retired models, timeouts, empty/truncated output, and malformed JSON — bounded by a 90-second total budget.
 >
 > 📄 **Technical details**: [CODE_DOCUMENTATION.md](CODE_DOCUMENTATION.md) · **Design rationale**: [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md) · **Security audit**: [SECURITY.md](SECURITY.md) · **Code audit**: [ds.md](ds.md)
@@ -55,7 +57,13 @@ Both `insertText` actions insert a blockquote at the cursor:
   CORS for `generativelanguage.googleapis.com` and `api.adviceslip.com`. If either is blocked, the
   plugin reports an actionable connection error.
 
-## Quick Start (Manual Install)
+## Install
+
+### Option 1 — 1-Click Install (Recommended)
+
+Install directly from the [Amplenote Plugin Directory](https://www.amplenote.com/plugins/cRQZw9DNsLaB2FK5axBZaGUP), or watch the [YouTube walkthrough](https://youtu.be/GxN3LphzPfQ) for a guided tour.
+
+### Option 2 — Manual Install
 
 1. Create a note named **Get Advice Plugin**.
 2. Add a metadata table at the top of the note:
@@ -68,6 +76,7 @@ Both `insertText` actions insert a blockquote at the cursor:
    | `setting` | Gemini API Key |
 
 3. Add a JavaScript code block and paste [`build/get-advice.compiled.js`](build/get-advice.compiled.js) into it.
+4. Go to **Account Settings** -> **Plugins**, and select the note you just created to activate it.
 
 ## Development
 
