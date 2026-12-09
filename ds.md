@@ -192,3 +192,43 @@ All 78 pass; ESLint is clean.
 - [x] Lint clean
 - [x] Bundle rebuilt and verified
 - [x] README / SECURITY / CODE_DOCUMENTATION / DESIGN_PHILOSOPHY / test reports updated
+
+---
+
+## Cross-Plugin Sync Pass (2026-12-09 · `v0.0.14`–`v0.0.18`)
+
+Hardened `anp-33-get-advice` with thinking-token filtering, accurate fallback model attribution, `<topic>` prompt isolation, `Retry-After` / body-read timeouts, prompt coercion, zero-console parity, and local package tooling:
+
+- **Gemini Client & Provenance Fixes (`v0.0.14`):**
+  - Added `part?.thought !== true` filtering in `extractText()` (`lib/api/gemini.js`) so thinking summaries never leak into JSON parsing.
+  - Added `onModelUsed` tracking in `generateContentWithRetry()` and updated `lib/features/aiAdvice.js` so the note footer records `${modelUsed} (fallback from ${options.model})` when a backup model succeeds instead of logging the originally requested model.
+  - Added `assertHttpsUrl(url)` pre-fetch validation, `GEMINI_MAX_RETRY_DELAY_MS` (`15,000 ms`), `parseRetryAfter()` (`429` `Retry-After` seconds/HTTP-date), and `withTimeout(response.json(), remaining)` body-read guard.
+- **Prompt, Coercion & Host Parity (`v0.0.14`–`v0.0.15`):**
+  - Added `<topic>` tag prompt-injection isolation (`<>` stripped + subject-matter-only instruction) in `buildStructuredAdvicePrompt()` and `buildInlineAdvicePrompt()` (`lib/constants.js`).
+  - Added `lib/utils/coerce.js` (`normalizePromptResult`, `toBoolean`) in `aiAdvice.js` while preserving the `OPTION_INPUT_COUNT` shape guard.
+  - Removed `console.error` from `insertMarkdownOrFallback()` in `lib/api/amplenote.js` for zero-console parity, and added local `package.json` with scoped `build` and `test` scripts.
+- **Verification (`v0.0.16`–`v0.0.18`):**
+  - Verified **5 suites / 78 tests passing**, ESLint clean, `build/get-advice.compiled.js` rebuilt, and `CODE_DOCUMENTATION.md`, `SECURITY.md`, and `test/get-advice.test.{log,md,txt}` updated.
+
+### Sync Checklist (Phases 1–3)
+
+#### Phase 1: Critical Reliability & Bug Fixes (Completed)
+- [x] **`anp-30`**: Add `warrantsModelFallback` (404 & 400 "not found/supported") to `lib/api/gemini.js`.
+- [x] **`anp-30` & `anp-31`**: Add `GEMINI_TOTAL_TIMEOUT_MS` / `totalBudgetMs` (90s) deadline + `Math.min(perAttemptTimeoutMs, remaining)` to `generateContentWithRetry`.
+- [x] **`anp-30` & `anp-33`**: Add `part?.thought !== true` filter to `extractText` in `lib/api/gemini.js`.
+- [x] **`anp-30` & `anp-33`**: Log `${modelUsed} (fallback from ${options.model})` in the note footer when fallback occurs.
+- [x] **`anp-32`**: Fix `buildInputNotices` to count `Array.from(sanitizeInline(custom, Number.MAX_SAFE_INTEGER)).length` instead of UTF-16 `.length`.
+
+#### Phase 2: Transport, Security & Coercion Parity (Completed)
+- [x] **`anp-30`, `anp-31`, `anp-33`**: Port `withTimeout(response.json(), remaining)` and `parseRetryAfter` (429 `Retry-After` header) from `anp-32`.
+- [x] **`anp-30`, `anp-31`, `anp-32`**: Exclude `504` from same-model retry so timeouts advance immediately to the next model (from `anp-33`).
+- [x] **`anp-30`, `anp-31`, `anp-33`**: Port `lib/utils/coerce.js` (`normalizePromptResult` + `toBoolean`) and `requireAppMethod` + `assertHttpsUrl` from `anp-32`.
+- [x] **`anp-30` & `anp-33`**: Add `<topic>` tag wrapping + `<>` stripping + anti-injection instruction to prompt builders (from `anp-31`/`anp-32`).
+- [x] **`anp-30`, `anp-31`, `anp-32`**: Standardize Markdown escaping (`escapeMarkdownInline` in `anp-30`/`anp-32`/`anp-33`, and `escapeMarkdown(safeModel)` in `anp-31`).
+
+#### Phase 3: UX & Workspace Polish (Completed)
+- [x] **`anp-30`, `anp-31`, `anp-32`**: Replace blocking modal `alert(STATUS_MESSAGES.started)` with non-blocking `setStatus(app, ...)` and add `deleteNote` rollback on failed `insertNoteContent` (from `anp-33`).
+- [x] **`anp-30`, `anp-31`, `anp-32`**: Add `encodeURIComponent(safeUuid)` in `openNote` (from `anp-33`).
+- [x] **`anp-33`**: Remove `console.error` from `amplenote.js` for zero-console parity.
+- [x] **`anp-31`, `anp-32`, `anp-33`**: Add local `package.json` (matching `anp-30`) so `npm test` / `npm run build` work cleanly per folder.
+- [x] **All 4**: Update docs (`CODE_DOCUMENTATION.md`, `SECURITY.md`, `README.md`, `DESIGN_PHILOSOPHY.md`), test logs/reports (`.test.{log,md,txt}`), and compiled bundles (`build/*.compiled.js`).
