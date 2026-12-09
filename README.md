@@ -4,7 +4,9 @@ Amplenote plugin with two insert-at-cursor advice actions (`AdviceSlip` and `AI 
 
 > **AdviceSlip** needs no API key. **AI Advice** and **AI Advice Note** use a Gemini API key and return structured JSON rendered deterministically by the plugin, so the layout is consistent across every model.
 >
-> 📄 **Technical details**: [CODE_DOCUMENTATION.md](CODE_DOCUMENTATION.md) · **Design rationale**: [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md) · **Security audit**: [SECURITY.md](SECURITY.md)
+> Gemini calls retry transient failures and fall back through the Flash Lite chain on retired models, timeouts, empty/truncated output, and malformed JSON — bounded by a 90-second total budget.
+>
+> 📄 **Technical details**: [CODE_DOCUMENTATION.md](CODE_DOCUMENTATION.md) · **Design rationale**: [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md) · **Security audit**: [SECURITY.md](SECURITY.md) · **Code audit**: [ds.md](ds.md)
 
 ## Features
 
@@ -34,6 +36,25 @@ Both `insertText` actions insert a blockquote at the cursor:
 - `gemini-3.8-flash` — Gemini 3.8 Flash (5 RPM / 20 RPD)
 - `gemini-3-flash-preview` — Gemini 3 Flash (5 RPM / 20 RPD)
 
+> Free-tier limits and model availability change over time. Verify ids and quotas against
+> [Google's Gemini API model docs](https://ai.google.dev/gemini-api/docs/models) when updating
+> `GEMINI_MODELS` in `lib/constants.js`. If a selected model is retired, the plugin falls back
+> to the Flash Lite chain automatically.
+
+## Reliability & Safety
+
+- **Retry vs. fallback:** `429`/`5xx`/network failures retry the same model; `404` (retired model),
+  `400`, timeouts, empty/`MAX_TOKENS` output, and malformed JSON advance to the next model. Auth
+  (`401`/`403`) and safety blocks stop immediately.
+- **Total budget:** one logical request is capped at 90 seconds across all models/attempts.
+- **Markdown safety:** untrusted advice (Advice Slip and Gemini) is Markdown/HTML-escaped before it
+  reaches a note, so links, images, and raw tags cannot be injected.
+- **Progress:** long generations report through the host's non-modal status line instead of a
+  blocking dialog.
+- **Network:** both providers are called directly from the plugin sandbox, so the host must allow
+  CORS for `generativelanguage.googleapis.com` and `api.adviceslip.com`. If either is blocked, the
+  plugin reports an actionable connection error.
+
 ## Quick Start (Manual Install)
 
 1. Create a note named **Get Advice Plugin**.
@@ -54,6 +75,6 @@ Both `insertText` actions insert a blockquote at the cursor:
 # Bundle plugin
 node esbuild.js 33
 
-# Run tests (54 tests across 5 suites)
+# Run tests (78 tests across 5 suites)
 $env:NODE_OPTIONS="--experimental-vm-modules"; npx jest "anp-33-get-advice/test" --verbose
 ```
