@@ -48,15 +48,16 @@ adviceSlip.js                 (45 s/attempt, 90 s budget)
 | Module | Responsibility |
 | :--- | :--- |
 | [`get-advice.js`](get-advice.js) | Slim entry point exporting `insertText` and `appOption` handlers. |
-| [`lib/constants.js`](lib/constants.js) | Plugin name, tags, endpoints, `GEMINI_MODELS`, `ADVICE_TOPICS`, `buildTopicInputs()`, `resolveTopic()`, JSON schemas, and prompt builders. |
-| [`lib/api/amplenote.js`](lib/api/amplenote.js) | Sole module touching `app.*`: `getApiKey`, `requireApiKey`, `alert`, `setStatus`, `prompt`, `createNote`, `insertNoteContent`, `deleteNote`, `insertMarkdownOrFallback`, `openNote` (checks the `navigate` boolean). |
-| [`lib/api/gemini.js`](lib/api/gemini.js) | `GeminiError`, `isRetryable`, `shouldTryNextModel`, `generateContent`, `generateContentWithRetry` (parse-inside-attempt, 90 s budget), `generateStructuredAdvice`, `generateStructuredFields`. |
+| [`lib/constants.js`](lib/constants.js) | Plugin name, tags, endpoints, `GEMINI_MODELS`, `GEMINI_MAX_RETRY_DELAY_MS`, `ADVICE_TOPICS`, `buildTopicInputs()`, `resolveTopic()`, JSON schemas, and `<topic>`-isolated prompt builders. |
+| [`lib/api/amplenote.js`](lib/api/amplenote.js) | Sole module touching `app.*` (zero `console.*` calls): `getApiKey`, `requireApiKey`, `alert`, `setStatus`, `prompt`, `createNote`, `insertNoteContent`, `deleteNote`, `insertMarkdownOrFallback`, `openNote` (checks the `navigate` boolean). |
+| [`lib/api/gemini.js`](lib/api/gemini.js) | `GeminiError`, `isRetryable`, `shouldTryNextModel`, `parseRetryAfter`, `extractText` (skips `thought: true`), `generateContent` (`assertHttpsUrl` + `withTimeout` on `response.json()`), `generateContentWithRetry` (parse-inside-attempt, `onModelUsed`, 90 s budget), `generateStructuredAdvice`, `generateStructuredFields`. |
 | [`lib/api/adviceSlip.js`](lib/api/adviceSlip.js) | `fetchAdviceSlip(topic, random)` with timeout, entity decoding, JSON validation, CORS-aware errors, and `assertSecureResponseUrl`. |
 | [`lib/features/errors.js`](lib/features/errors.js) | `alertError(app, summary, err)` — shared sanitized failure alert used by every feature. |
 | [`lib/features/adviceSlip.js`](lib/features/adviceSlip.js) | `runAdviceSlip(app)` — prompts for optional topic, fetches Advice Slip, inserts at cursor. |
 | [`lib/features/inlineAiAdvice.js`](lib/features/inlineAiAdvice.js) | `runInlineAiAdvice(app)` — generates one concise advice item with Gemini and inserts at cursor. |
-| [`lib/features/aiAdvice.js`](lib/features/aiAdvice.js) | `runAiAdvice(app)` — validates options, reports non-modal progress, generates structured note, creates/opens note, and removes the note if the write fails. |
-| [`lib/utils/security.js`](lib/utils/security.js) | `sanitizeInline()`, `escapeMarkdownInline()`, `decodeHtmlEntities()`, `trimText()`, `assertSecureResponseUrl()`. |
+| [`lib/features/aiAdvice.js`](lib/features/aiAdvice.js) | `runAiAdvice(app)` — normalizes options via `coerce.js`, reports non-modal progress, generates structured note (recording actual `modelUsed` in footer), creates/opens note, and removes the note if the write fails. |
+| [`lib/utils/security.js`](lib/utils/security.js) | `sanitizeInline()`, `escapeMarkdownInline()`, `decodeHtmlEntities()`, `trimText()`, `assertHttpsUrl()`, `assertSecureResponseUrl()`. |
+| [`lib/utils/coerce.js`](lib/utils/coerce.js) | `toBoolean()` and `normalizePromptResult()` for defensive `app.prompt` response handling. |
 | [`lib/utils/datetime.js`](lib/utils/datetime.js) | `formatStamp()`, `buildNoteTitle()`. |
 | [`lib/utils/markdown.js`](lib/utils/markdown.js) | `formatAdviceMarkdown()`, `renderAdviceNote()`, `buildAdviceNoteMarkdown()` — escape untrusted values and split prose without breaking abbreviations/decimals. |
 

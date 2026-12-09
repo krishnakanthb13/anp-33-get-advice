@@ -64,12 +64,9 @@ upstream CORS behavior (now surfaced with an actionable error), and the root
 - **No `eval()` / `new Function()`** in source or bundle.
 - **No DOM/HTML injection sinks**: no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, or `document.write`.
 - **No dynamic code loading**: static module graph, bundled by esbuild.
-- **HTTPS redirect verification**: `assertSecureResponseUrl()` on both providers.
-- **Untrusted text normalization**: `sanitizeInline()` strips control/bidi/invisible characters,
-  collapses newlines, and caps length.
-- **Markdown/HTML neutralization**: `escapeMarkdownInline()` applied to every untrusted value
-  embedded in note markdown (advice, context, steps, pitfalls, topic, model footer).
+- **HTTPS request & redirect verification**: `assertHttpsUrl()` validates Gemini URLs before send, and `assertSecureResponseUrl()` verifies redirected URLs on both providers.
+- **Prompt & Markdown/HTML neutralization**: `buildStructuredAdvicePrompt()` and `buildInlineAdvicePrompt()` strip `<>` and wrap topics in `<topic>` tags; `escapeMarkdownInline()` is applied to every untrusted value embedded in note markdown (advice, context, steps, pitfalls, topic, model footer).
 - **HTML entity decoding**: Advice Slip named/numeric entities decoded (bounded, no markup enabling).
 - **URL parameter encoding**: `model` and Advice Slip `query` use `encodeURIComponent()`.
 - **Gemini safety settings**: all four harm categories pinned to `BLOCK_LOW_AND_ABOVE`.
-- **Bounded failure handling**: per-attempt timeout, 90 s total budget, terminal auth/safety handling.
+- **Bounded failure handling & rate limits**: per-attempt timeout (`withTimeout` on `response.json()`), `429` `Retry-After` cap (`15,000 ms`), 90 s total budget, terminal auth/safety handling, and zero `console.*` calls.
