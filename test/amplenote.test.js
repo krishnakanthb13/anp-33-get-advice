@@ -2,12 +2,14 @@ import { jest } from "@jest/globals";
 import {
   alert,
   createNote,
+  deleteNote,
   getApiKey,
   insertMarkdownOrFallback,
   insertNoteContent,
   openNote,
   prompt,
-  requireApiKey
+  requireApiKey,
+  setStatus
 } from "../lib/api/amplenote.js";
 
 describe("api/amplenote.js", () => {
@@ -69,6 +71,43 @@ describe("api/amplenote.js", () => {
       await expect(openNote(app, null)).rejects.toThrow(/missing target note UUID/i);
       expect(app.insertNoteContent).not.toHaveBeenCalled();
       expect(app.navigate).not.toHaveBeenCalled();
+    });
+
+    it("throws when navigate reports the note could not be opened", async () => {
+      const app = { navigate: jest.fn().mockResolvedValue(false) };
+      await expect(openNote(app, "uuid-1")).rejects.toThrow(/could not be opened/i);
+    });
+
+    it("deletes a note by uuid and validates the uuid", async () => {
+      const app = { deleteNote: jest.fn().mockResolvedValue(true) };
+
+      expect(await deleteNote(app, "uuid-9")).toBe(true);
+      expect(app.deleteNote).toHaveBeenCalledWith({ uuid: "uuid-9" });
+
+      await expect(deleteNote(app, "  ")).rejects.toThrow(/missing target note UUID/i);
+      expect(app.deleteNote).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("setStatus — Best effort", () => {
+    it("forwards to app.context.setStatus when present", () => {
+      const status = jest.fn();
+      setStatus({ context: { setStatus: status } }, "Working…");
+      expect(status).toHaveBeenCalledWith("Working…");
+    });
+
+    it("is a no-op when unsupported or when the host throws", () => {
+      expect(() => setStatus({}, "x")).not.toThrow();
+      expect(() => setStatus({ context: {} }, "x")).not.toThrow();
+
+      const throwing = {
+        context: {
+          setStatus: () => {
+            throw new Error("boom");
+          }
+        }
+      };
+      expect(() => setStatus(throwing, "x")).not.toThrow();
     });
   });
 

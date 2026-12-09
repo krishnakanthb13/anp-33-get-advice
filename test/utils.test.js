@@ -17,6 +17,8 @@ import {
   assertSecureResponseUrl,
   buildAdviceNoteMarkdown,
   buildNoteTitle,
+  decodeHtmlEntities,
+  escapeMarkdownInline,
   formatAdviceMarkdown,
   formatStamp,
   renderAdviceNote,
@@ -118,6 +120,47 @@ describe("utils/security.js", () => {
     });
   });
 
+  describe("escapeMarkdownInline — Markdown/HTML neutralization", () => {
+    it("escapes images, links, and raw HTML", () => {
+      expect(escapeMarkdownInline("![track](https://evil.example/pixel.gif)")).toBe(
+        "\\!\\[track\\]\\(https://evil.example/pixel.gif\\)"
+      );
+
+      const link = escapeMarkdownInline("[click](javascript:alert(1))");
+      expect(link).toContain("\\[click\\]");
+      expect(link).not.toContain("](javascript:");
+
+      const html = escapeMarkdownInline("<img src=x onerror=alert(1)>");
+      expect(html).not.toContain("<img");
+      expect(html).toContain("&lt;img");
+      expect(html).toContain("&gt;");
+    });
+
+    it("collapses newlines and returns empty for non-strings", () => {
+      expect(escapeMarkdownInline("line1\r\nline2")).toBe("line1 line2");
+      expect(escapeMarkdownInline(null)).toBe("");
+      expect(escapeMarkdownInline("   ")).toBe("");
+    });
+
+    it("leaves ordinary advice text unchanged", () => {
+      expect(escapeMarkdownInline("Focus on one priority each morning.")).toBe(
+        "Focus on one priority each morning."
+      );
+    });
+  });
+
+  describe("decodeHtmlEntities — Provider entities", () => {
+    it("decodes named and numeric entities", () => {
+      expect(decodeHtmlEntities("Don&#39;t &quot;panic&quot; &amp; breathe")).toBe('Don\'t "panic" & breathe');
+      expect(decodeHtmlEntities("a &#x2F; b &#47; c")).toBe("a / b / c");
+    });
+
+    it("leaves unknown entities and non-strings untouched", () => {
+      expect(decodeHtmlEntities("&unknown; text")).toBe("&unknown; text");
+      expect(decodeHtmlEntities(null)).toBe("");
+    });
+  });
+
   describe("assertSecureResponseUrl — Error Handling", () => {
     it("allows https URLs and responses without a url property", () => {
       expect(() => assertSecureResponseUrl({ url: "https://api.adviceslip.com/advice" })).not.toThrow();
@@ -182,5 +225,43 @@ describe("utils/markdown.js", () => {
     expect(body).toContain(`### ${DEFAULT_TOPIC}`);
     expect(body).toContain(NO_PROSE_FALLBACK);
     expect(body).toContain(NO_STEPS_FALLBACK);
+  });
+
+  it("neutralizes Markdown and HTML from untrusted advice fields", () => {
+    const body = renderAdviceNote({
+      advice: "[click](javascript:alert(1))",
+      context: "See ![pixel](https://tracker.example/p.gif). Safe text.",
+      steps: ["<img src=x onerror=alert(1)>"],
+      pitfalls: "Avoid <script> tags.",
+      topic: "# Injected"
+    });
+
+    expect(body).not.toContain("](javascript:");
+    expect(body).toContain("\\[click\\]");
+    expect(body).not.toContain("](https://tracker.example/p.gif)");
+    expect(body).toContain("&lt;img");
+    expect(body).toContain("&lt;script&gt;");
+    expect(body).toContain("### \\# Injected");
+
+    const inline = formatAdviceMarkdown("![x](https://tracker.example/p.gif)");
+    expect(inline).not.toContain("![x](");
+    expect(inline).toContain("\\!\\[x\\]");
+  });
+
+  it("splits sentences without breaking abbreviations or decimals", () => {
+    const body = renderAdviceNote({
+      advice: "A",
+      context: "E.g. this is fine. Version 3.5 shipped. Done!",
+      steps: ["one"],
+      pitfalls: "",
+      topic: "T"
+    });
+
+    expect(body).toContain("  - E.g. this is fine.");
+    expect(body).toContain("  - Version 3.5 shipped.");
+    expect(body).toContain("  - Done\\!");
+    expect(body).not.toContain("  - E.\n");
+    expect(body).not.toContain("  - g.\n");
+    expect(body).not.toContain("  - Version 3.\n");
   });
 });

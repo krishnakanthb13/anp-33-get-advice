@@ -9,8 +9,9 @@ function createMockApp(overrides = {}) {
     prompt: jest.fn(),
     createNote: jest.fn().mockResolvedValue("note-uuid"),
     insertNoteContent: jest.fn().mockResolvedValue(undefined),
+    deleteNote: jest.fn().mockResolvedValue(true),
     navigate: jest.fn().mockResolvedValue(true),
-    context: { replaceSelection: jest.fn().mockResolvedValue(true) },
+    context: { replaceSelection: jest.fn().mockResolvedValue(true), setStatus: jest.fn() },
     ...overrides
   };
 }
@@ -134,6 +135,82 @@ describe("get-advice.js plugin entry point", () => {
         { preface: "Get Advice" }
       );
       expect(app.createNote).not.toHaveBeenCalled();
+    });
+
+    it("treats a string checkbox value as false", async () => {
+      global.fetch = mockGeminiJson(ADVICE_FIELDS);
+      const app = createMockApp({
+        prompt: jest.fn().mockResolvedValue([DEFAULT_GEMINI_MODEL, "Career", "", "false"])
+      });
+
+      await plugin.appOption["AI Advice Note"](app);
+
+      expect(app.insertNoteContent).toHaveBeenCalledWith(
+        { uuid: "note-uuid" },
+        expect.stringContaining("> Keep It Simple: false."),
+        { atEnd: true }
+      );
+    });
+
+    it("alerts when the options prompt returns an unexpected shape", async () => {
+      global.fetch = jest.fn();
+      const app = createMockApp({ prompt: jest.fn().mockResolvedValue("unexpected") });
+
+      await plugin.appOption["AI Advice Note"](app);
+
+      expect(app.alert).toHaveBeenCalledWith(
+        expect.stringContaining("Could not read your advice options."),
+        { preface: "Get Advice" }
+      );
+      expect(app.createNote).not.toHaveBeenCalled();
+    });
+
+    it("removes the new note when writing its content fails", async () => {
+      global.fetch = mockGeminiJson(ADVICE_FIELDS);
+      const app = createMockApp({
+        prompt: jest.fn().mockResolvedValue([DEFAULT_GEMINI_MODEL, "Focus", "", false]),
+        insertNoteContent: jest.fn().mockRejectedValue(new Error("write failed"))
+      });
+
+      await plugin.appOption["AI Advice Note"](app);
+
+      expect(app.deleteNote).toHaveBeenCalledWith({ uuid: "note-uuid" });
+      expect(app.alert).toHaveBeenCalledWith(
+        expect.stringContaining("The empty note was removed."),
+        { preface: "Get Advice" }
+      );
+      expect(app.navigate).not.toHaveBeenCalled();
+    });
+
+    it("alerts when the saved note cannot be opened", async () => {
+      global.fetch = mockGeminiJson(ADVICE_FIELDS);
+      const app = createMockApp({
+        prompt: jest.fn().mockResolvedValue([DEFAULT_GEMINI_MODEL, "Career", "", false]),
+        navigate: jest.fn().mockResolvedValue(false)
+      });
+
+      await plugin.appOption["AI Advice Note"](app);
+
+      expect(app.alert).toHaveBeenCalledWith(
+        expect.stringContaining("could not be opened"),
+        { preface: "Get Advice" }
+      );
+      expect(app.deleteNote).not.toHaveBeenCalled();
+    });
+
+    it("reports progress via setStatus instead of a blocking started alert", async () => {
+      global.fetch = mockGeminiJson(ADVICE_FIELDS);
+      const app = createMockApp({
+        prompt: jest.fn().mockResolvedValue([DEFAULT_GEMINI_MODEL, "Career", "", false])
+      });
+
+      await plugin.appOption["AI Advice Note"](app);
+
+      expect(app.context.setStatus).toHaveBeenCalledWith("Generating your advice note…");
+      expect(app.alert).not.toHaveBeenCalledWith(
+        expect.stringContaining("Operation has started"),
+        expect.anything()
+      );
     });
   });
 });

@@ -55,6 +55,16 @@ describe("api/adviceSlip.js", () => {
 
       expect(await fetchAdviceSlip("")).toEqual({ advice: FALLBACK_ADVICE });
     });
+
+    it("decodes HTML entities from the provider payload", async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        url: "https://api.adviceslip.com/advice",
+        json: async () => ({ slip: { advice: "Don&#39;t &quot;panic&quot; &amp; breathe" } })
+      });
+
+      expect(await fetchAdviceSlip("")).toEqual({ advice: 'Don\'t "panic" & breathe' });
+    });
   });
 
   describe("fetchAdviceSlip — Error Handling", () => {
@@ -92,6 +102,12 @@ describe("api/adviceSlip.js", () => {
         }
       });
       await expect(fetchAdviceSlip("")).rejects.toThrow(/invalid response/i);
+    });
+
+    it("explains a likely CORS/network block when fetch fails", async () => {
+      global.fetch = jest.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+
+      await expect(fetchAdviceSlip("")).rejects.toThrow(/CORS|blocking/i);
     });
   });
 });
